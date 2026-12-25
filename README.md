@@ -19,11 +19,16 @@ See the [original discussion](https://github.com/pmndrs/valtio/discussions/949) 
 
 ## Installation
 
-```bash
-npm install valtio valtio-reactive
-```
+The version to install depends on your version of Valtio:
 
-This version needs Valtio v3, and is ESM only as Valtio v3 is. For Valtio v2, install `valtio-reactive@0.2`.
+| Valtio | valtio-reactive | Install                                    |
+| ------ | --------------- | ------------------------------------------ |
+| v3     | 0.3             | `npm install valtio valtio-reactive`       |
+| v2     | 0.2             | `npm install valtio@2 valtio-reactive@0.2` |
+
+This README is for 0.3, which is ESM only as Valtio v3 is. For 0.2, see [its README](https://github.com/valtiojs/valtio-reactive/blob/v0.2.1/README.md).
+
+To move from 0.2 to 0.3, import `proxy`, `proxyMap` and `proxySet` from `valtio-reactive` instead of `valtio` and `valtio/utils`, for the state that `effect` and `computed` read. See the [change log](./CHANGELOG.md) for the other changes.
 
 ## API
 
