@@ -64,39 +64,38 @@ const state = proxy({
   unrelated: 'hello',
   user: {
     settings: {
-      theme: 'light' //
+      theme: 'light', //
     },
-    name: 'Bob'
+    name: 'Bob',
   },
-
-})
+});
 
 const dispose = effect(
   () => {
-    console.log('count is: ', state.count)
-    console.log('theme is: ', state.user.settings.theme)
+    console.log('count is: ', state.count);
+    console.log('theme is: ', state.user.settings.theme);
   },
   () => {
     // optional cleanup function
-    console.log('cleaning up')
-  }
-)
+    console.log('cleaning up');
+  },
+);
 // immediately logs:
 // "count is: 0"
 // "theme is: light'
-state.count++
+state.count++;
 // logs:
 // "count is: 1"
 // "theme is: light"
-state.unrelated = 'world' // nothing happens when this property is changed because it wasn't accessed
-state.user.name = 'Robert' // nothing happens
+state.unrelated = 'world'; // nothing happens when this property is changed because it wasn't accessed
+state.user.name = 'Robert'; // nothing happens
 
-state.user.settings.theme = 'dark'
+state.user.settings.theme = 'dark';
 // logs:
 // "count is: 1"
 // "theme is: dark"
 
-dispose()
+dispose();
 // logs "cleaning up"
 ```
 
