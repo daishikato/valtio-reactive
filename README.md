@@ -107,7 +107,7 @@ If an effect reads an object from the state and passes it on without reading or 
 
 - An effect isn't re-run by its own writes, so `state.count++` in an effect doesn't loop.
 - What a write triggers runs after the effect returns, also for a write in `batch`. If the effect reads a computed property that its write changes, it gets the old value first, and then re-runs with the new one.
-- Effects that write what each other reads can loop. After more than 10,000 runs, this stops with an error, and the effects that are still waiting don't run. A loop that goes through a callback of `subscribe` doesn't stop.
+- Effects that write what each other reads can loop. After more than 10,000 runs, this stops with an error, and the effects and computed properties that are still waiting don't run. A loop that goes through a callback of `subscribe` doesn't stop.
 - Some writes read too. `push` reads the array, so two effects that push to one array loop. Adding an entry to a `proxyMap` or a `proxySet` reads its size, and writing a property that has a getter runs the getter.
 - A write through a setter counts as a write of that property too, so effects can run twice. Use `batch` to run them once.
 
