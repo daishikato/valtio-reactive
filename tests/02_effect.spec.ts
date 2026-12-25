@@ -1,0 +1,435 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  proxy as valtioProxy,
+  ref,
+  snapshot,
+  type Unstable_Enhancer as Enhancer,
+} from 'valtio';
+import {
+  batch,
+  computed,
+  effect,
+  proxy,
+  proxyMap,
+  proxySet,
+} from 'valtio-reactive';
+
+const collect = <T>(fn: () => T) => {
+  const results: T[] = [];
+  const dispose = effect(() => {
+    results.push(fn());
+  });
+  return { results, dispose };
+};
+
+describe('what an effect tracks', () => {
+  it('should track keys being added and removed', () => {
+    const state = proxy<Record<string, number>>({ a: 1 });
+    const keys = collect(() => Object.keys(state).join());
+    const hasB = collect(() => 'b' in state);
+    state.a = 2;
+    state.b = 1;
+    delete state.b;
+    expect(keys.results).toEqual(['a', 'a,b', 'a']);
+    expect(hasB.results).toEqual([false, true, false]);
+  });
+
+  it('should track Object.hasOwn and reads through an inheriting object', () => {
+    const state = proxy<Record<string, number>>({ a: 1 });
+    const child = Object.create(state) as typeof state;
+    const hasB = collect(() =>
+      Object.prototype.hasOwnProperty.call(state, 'b'),
+    );
+    const inherited = collect(() => child.a);
+    state.b = 1;
+    state.a = 2;
+    expect(hasB.results).toEqual([false, true]);
+    expect(inherited.results).toEqual([1, 2]);
+  });
+
+  it('should track what a getter reads', () => {
+    const state = proxy({
+      count: 1,
+      other: 0,
+      get doubled() {
+        return this.count * 2;
+      },
+    });
+    const { results } = collect(() => state.doubled);
+    state.other++;
+    state.count = 2;
+    expect(results).toEqual([2, 4]);
+  });
+
+  it('should track only the entries read of a proxyMap and a proxySet', () => {
+    const map = proxyMap([['a', 1]]);
+    const set = proxySet(['a']);
+    const value = collect(() => map.get('a'));
+    const hasB = collect(() => set.has('b'));
+    map.set('b', 2);
+    map.set('a', 3);
+    set.add('c');
+    set.add('b');
+    expect(value.results).toEqual([1, 3]);
+    expect(hasB.results).toEqual([false, true]);
+  });
+
+  it('should run for any change of a nested proxy from valtio', () => {
+    const state = proxy({ nested: valtioProxy({ count: 0, other: 0 }) });
+    const { results } = collect(() => state.nested.count);
+    state.nested.count++;
+    state.nested.other++;
+    expect(results).toEqual([0, 1, 1]);
+  });
+
+  it('should track an object whole if it reads only its presence too', () => {
+    const state = proxy({ nested: { count: 0 } });
+    const fn = vi.fn(() => {
+      void state.nested;
+      return 'nested' in state;
+    });
+    effect(fn);
+    state.nested.count++;
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('should not run for a change in a ref', () => {
+    const state = proxy({ nested: ref(valtioProxy({ count: 0 })) });
+    const fn = vi.fn(() => state.nested);
+    effect(fn);
+    state.nested.count++;
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not track the key or the object that it only writes to', () => {
+    const state = proxy<Record<'written' | 'deleted', Record<string, number>>>({
+      written: { a: 0 },
+      deleted: { a: 0 },
+    });
+    const fn = vi.fn(() => {
+      state.written.a = 1;
+      delete state.deleted.a;
+    });
+    effect(fn);
+    state.written.a = 5;
+    state.written.b = 5;
+    state.deleted.a = 5;
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(state).toEqual({ written: { a: 5, b: 5 }, deleted: { a: 5 } });
+  });
+
+  it('should track an object that it assigned and then uses whole', () => {
+    const state = proxy<{ user?: { name: string } }>({});
+    const { results } = collect(() => {
+      state.user ??= { name: 'Ann' };
+      return snapshot(state.user).name;
+    });
+    state.user!.name = 'Bob';
+    expect(results).toEqual(['Ann', 'Bob']);
+  });
+
+  it('should track what a setter reads', () => {
+    const state = proxy({
+      count: 0,
+      max: 10,
+      set limited(value: number) {
+        this.count = Math.min(this.max, value);
+      },
+    });
+    effect(() => {
+      state.limited = 50;
+    });
+    state.max = 20;
+    expect(state.count).toBe(20);
+  });
+
+  it('should not track what an inner effect reads', () => {
+    const state = proxy({ count: 0, trigger: 0 });
+    const inner = vi.fn(() => state.count);
+    const outer = vi.fn(() => {
+      effect(inner);
+      void state.trigger;
+    });
+    effect(outer);
+    state.count++;
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(outer).toHaveBeenCalledTimes(1);
+    state.trigger++;
+    expect(outer).toHaveBeenCalledTimes(2);
+  });
+
+  it('should keep other enhancers', () => {
+    const doubleReads: Enhancer = (blocks) => ({
+      ...blocks,
+      handler: {
+        ...blocks.handler,
+        get: (target, key, receiver) =>
+          Number(Reflect.get(target, key, receiver)) * 2,
+      },
+    });
+    const state = proxy({ count: 1 }, { unstable_enhancers: [doubleReads] });
+    const { results } = collect(() => state.count);
+    state.count = 5;
+    expect(results).toEqual([2, 10]);
+  });
+});
+
+describe('when an effect runs', () => {
+  it('should run once for a write, after chained computed values', () => {
+    const state = proxy({ count: 1, other: 0 });
+    const first = computed({
+      value: () => {
+        void state.other;
+        return state.count * 10;
+      },
+    });
+    const second = computed({ value: () => first.value * 10 });
+    const { results } = collect(() => [state.count, second.value]);
+    // Runs only the first computed, so its subscription is the newest one.
+    state.other++;
+    state.count = 2;
+    expect(results).toEqual([
+      [1, 100],
+      [2, 200],
+    ]);
+  });
+
+  it('should run before the effects created in it', () => {
+    const state = proxy<{ user: { name: string } | null }>({
+      user: { name: 'Ann' },
+    });
+    const names: string[] = [];
+    let dispose: (() => void) | undefined;
+    effect(() => {
+      dispose?.();
+      const { user } = state;
+      dispose = user
+        ? effect(() => {
+            names.push(state.user!.name);
+          })
+        : undefined;
+    });
+    state.user = { name: 'Bob' };
+    state.user = null;
+    expect(names).toEqual(['Ann', 'Bob']);
+  });
+
+  it('should run for each of many effects that it reads the results of', () => {
+    const state = proxy({ factor: 1 });
+    const rows = Array.from({ length: 150 }, () => proxy({ value: 1 }));
+    const { results } = collect(() =>
+      rows.reduce((sum, row) => sum + row.value, 0),
+    );
+    rows.forEach((row) =>
+      effect(() => {
+        row.value = state.factor;
+      }),
+    );
+    state.factor = 2;
+    expect(results[results.length - 1]).toBe(300);
+  });
+
+  it('should run once after a long chain of effects', () => {
+    const rows = Array.from({ length: 150 }, () => proxy({ sum: 1 }));
+    rows.slice(1).forEach((row, index) =>
+      effect(() => {
+        row.sum = rows[index]!.sum + 1;
+      }),
+    );
+    const { results } = collect(() => rows[0]!.sum + rows[149]!.sum);
+    rows[0]!.sum = 2;
+    expect(results).toEqual([151, 153]);
+  });
+
+  it('should not see an old computed value after the write of another effect', () => {
+    const state = proxy({ source: 1, copy: 1 });
+    const derived = computed({ double: () => state.copy * 2 });
+    effect(() => {
+      state.copy = state.source;
+    });
+    const { results } = collect(() => [state.copy, derived.double]);
+    state.source = 2;
+    expect(results).toEqual([
+      [1, 2],
+      [2, 4],
+    ]);
+  });
+
+  describe('a loop of effects', () => {
+    const getErrors = (fn: () => void): unknown[] => {
+      try {
+        batch(fn);
+      } catch (error) {
+        return (error as { errors: unknown[] }).errors;
+      }
+      return [];
+    };
+
+    it('should stop with one error', () => {
+      const state = proxy({ count: 0, trigger: 0 });
+      const fn = vi.fn(() => {
+        if (state.trigger) {
+          state.count++;
+        }
+      });
+      Array.from({ length: 5 }, () => effect(fn));
+      const errors = getErrors(() => state.trigger++);
+      expect(errors).toEqual([
+        expect.objectContaining({
+          message: expect.stringContaining('Effects keep running each other'),
+        }),
+      ]);
+      expect(fn.mock.calls.length).toBeLessThan(1000);
+    });
+
+    it('should stop if it goes through new effects', () => {
+      const state = proxy({ page: 0, loaded: 0 });
+      let dispose: (() => void) | undefined;
+      effect(() => {
+        const { page } = state;
+        dispose?.();
+        dispose = effect(() => {
+          if (page && state.loaded === page) {
+            state.page = page + 1;
+          }
+        });
+        state.loaded = page;
+      });
+      expect(getErrors(() => (state.page = 1))).toHaveLength(1);
+      expect(state.page).toBeLessThan(1000);
+    });
+  });
+
+  it('should run again if its write changes a computed value it read', () => {
+    const state = proxy({ count: 1 });
+    const derived = computed({ double: () => state.count * 2 });
+    const { results } = collect(() => {
+      const { double } = derived;
+      if (double < 10) {
+        state.count = 5;
+      }
+      return double;
+    });
+    expect(results).toEqual([2, 10]);
+  });
+
+  it('should not run again for its own write to a key it read', () => {
+    const state = proxy({ count: 0, trigger: 0 });
+    const fn = vi.fn(() => {
+      void state.trigger;
+      state.count++;
+    });
+    effect(fn);
+    state.trigger++;
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(state.count).toBe(2);
+  });
+
+  it('should run again after it or a getter that it read threw', () => {
+    const state = proxy({
+      count: 1,
+      get checked() {
+        if (this.count === 2) {
+          throw new Error('two');
+        }
+        return this.count;
+      },
+    });
+    const first = collect(() => state.checked);
+    const second = collect(() => state.checked * 10);
+    let error: unknown;
+    try {
+      batch(() => (state.count = 2));
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toMatchObject({
+      errors: [new Error('two'), new Error('two')],
+    });
+    state.count = 3;
+    expect(first.results).toEqual([1, 3]);
+    expect(second.results).toEqual([10, 30]);
+  });
+
+  it('should not run again if its first run threw', () => {
+    const state = proxy({ count: 0 });
+    const derived = computed({ double: () => state.count * 2 });
+    const fn = vi.fn(() => {
+      void derived.double;
+      state.count++;
+      throw new Error('first');
+    });
+    expect(() => effect(fn)).toThrow('first');
+    state.count++;
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not run after it is disposed, and run the cleanup', () => {
+    const state = proxy({ count: 0 });
+    const fn = vi.fn(() => state.count);
+    const cleanup = vi.fn();
+    const dispose = effect(fn, cleanup);
+    batch(() => {
+      state.count++;
+      dispose();
+    });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('should not run after it is disposed while it runs', () => {
+    const state = proxy({ count: 0 });
+    const fn = vi.fn(() => {
+      if (state.count) {
+        dispose();
+      }
+    });
+    const dispose = effect(fn);
+    state.count++;
+    state.count++;
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('warnings for state that is not tracked', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should warn if an effect reads only a proxy from valtio', () => {
+    const state = valtioProxy({ count: 0 });
+    effect(() => void state.count);
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('read no tracked state'),
+    );
+  });
+
+  it('should warn if the object already has a proxy from valtio', () => {
+    const obj = { count: 0 };
+    valtioProxy(obj);
+    proxy(obj);
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('already has a proxy from valtio'),
+    );
+  });
+
+  it('should warn if the object is a proxy from valtio', () => {
+    proxy(valtioProxy({ count: 0 }));
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('already has a proxy from valtio'),
+    );
+  });
+
+  it('should not warn for tracked state', () => {
+    const obj = { count: 0 };
+    const state = proxy(obj);
+    proxy(obj);
+    effect(() => {
+      effect(() => void state.count);
+    });
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+});

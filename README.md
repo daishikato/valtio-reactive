@@ -23,15 +23,36 @@ See the [original discussion](https://github.com/pmndrs/valtio/discussions/949) 
 npm install valtio valtio-reactive
 ```
 
+This version needs Valtio v3, and is ESM only as Valtio v3 is. For Valtio v2, install `valtio-reactive@0.2`.
+
 ## API
+
+### `proxy(obj)`, `proxyMap(entries)`, `proxySet(values)`
+
+`effect` and `computed` track only the state created with `proxy`, `proxyMap` and `proxySet` from `valtio-reactive`. These take the same arguments as those of `valtio`, and return proxies that work the same way with `useSnapshot`, `subscribe`, `snapshot` and Valtio's other functions.
+
+```ts
+import { effect, proxy } from 'valtio-reactive';
+
+const state = proxy({ count: 0 });
+effect(() => console.log(state.count));
+```
+
+These aren't tracked:
+
+- A proxy created with `proxy` from `valtio`. In development, an effect that reads no tracked state warns. If such a proxy is stored in tracked state, an effect that reads it runs for every change in it.
+- A proxy created with `unstable_deepProxy`.
+- A snapshot. Read the state itself in an effect.
+- A set returned by a method of a `proxySet`, such as `union`. Pass it to `proxySet` to track it.
+
+---
 
 ### `effect(fn, cleanup?): Dispose`
 
 This runs the first function (`fn`) immediately and re-runs it whenever any of the properties that are accessed in that function change. Only the properties are actually read during execution are tracked — changes to unread properties won't trigger re-runs. It returns a `dispose` function that will run the cleanup function when called.
 
 ```ts
-import { proxy } from 'valtio/vanilla';
-import { effect } from 'valtio-reactive';
+import { effect, proxy } from 'valtio-reactive';
 
 const state = proxy({
   count: 0,
@@ -74,15 +95,30 @@ dispose()
 // logs "cleaning up"
 ```
 
+An effect keeps the state that it reads in memory until you dispose it.
+
+If an effect passes on an object without reading or writing its properties, as in `save(state.user)`, it re-runs for any change in that object. Otherwise, it re-runs only for the properties that it read.
+
+#### Writing state in an effect
+
+- An effect isn't re-run by its own writes, so `state.count++` in an effect doesn't loop.
+- What a write triggers runs after the effect returns, also for a write in `batch`. If the effect reads a computed property that its write changes, it gets the old value first, and then re-runs with the new one.
+- Effects that write what each other reads can loop, which stops with an error. An array method such as `push` reads the array too, so two effects that push to one array loop.
+
+#### Errors in an effect
+
+If the first run throws, `effect` throws the error, and doesn't run `fn` again.
+
+An error in a later run doesn't stop the write that triggered it. As for a callback of Valtio's `subscribe`, it is reported as an uncaught error, or thrown from `batch` in an `AggregateError` if the write is in one. The effect re-runs at the next change of what it read. This applies to the functions of `computed` too.
+
 ---
 
 ### `batch(fn): T`
 
-Batches multiple state changes so that effects only react once after all changes complete. Returns the value returned by `fn`.
+Batches multiple state changes so that effects only react once after all changes complete. Returns the value returned by `fn`. It is `batch` from `valtio`.
 
 ```ts
-import { proxy } from 'valtio/vanilla';
-import { batch, effect } from 'valtio-reactive';
+import { batch, effect, proxy } from 'valtio-reactive';
 
 const state = proxy({ count: 0 });
 
@@ -106,8 +142,7 @@ batch(() => {
 Creates a proxy object with computed/derived properties. Each property is defined as a getter function that automatically re-runs when its dependencies change.
 
 ```ts
-import { proxy } from 'valtio/vanilla';
-import { computed } from 'valtio-reactive';
+import { computed, proxy } from 'valtio-reactive';
 
 const state = proxy({ count: 1 });
 
@@ -125,7 +160,21 @@ console.log(derived.double); // 10
 console.log(derived.quadruple); // 20
 ```
 
-The returned object is itself a `valtio` proxy, so you can use it with `effect`, `useSnapshot`, or any other `valtio` utility.
+The returned object is itself a proxy, so you can use it with `effect`, `useSnapshot`, or any other `valtio` utility.
+
+Computed properties are updated when Valtio delivers a write. For a write in a `batch`, an effect or a `subscribe` callback, that is after the `batch` or the callbacks that are running, so until then they have their old values.
+
+A computed property never stops updating, so it always keeps the state that it reads in memory. Use `computed` for state that lives as long as the app. Otherwise, use `effect`, and dispose it when you are done:
+
+```ts
+import { effect, proxy } from 'valtio-reactive';
+
+const state = proxy({ count: 1 });
+const derived = proxy({ double: 0 });
+const dispose = effect(() => {
+  derived.double = state.count * 2;
+});
+```
 
 <details>
 <summary> Note: Specific behavior <code>computed()</code> when mutating proxied array </summary>
@@ -133,8 +182,7 @@ The returned object is itself a `valtio` proxy, so you can use it with `effect`,
 When a `computed()` getter depends on a proxied array, in-place mutations like `splice`/`shift`/`pop` can briefly expose `empty`/`undefined` during the same tick. If you iterate the array with `for of`/`find`/`findIndex` , etc. in `computed()`, wrap these mutations in `batch(() => ...)` to keep derived reads consistent.
 
 ```ts
-import { proxy } from 'valtio/vanilla';
-import { computed, batch } from 'valtio-reactive';
+import { computed, batch, proxy } from 'valtio-reactive';
 
 const selectedId = 1;
 const state = proxy({ list: [{ id: 1 }, { id: 2 }, { id: 3 }] });
@@ -145,7 +193,8 @@ const derived = computed({
 
 console.log(derived.selected); // {id: 1}
 
-// Bad: in derived.selected --> Will throw an error "TypeError: Cannot read properties of undefined (reading 'id')"
+// Bad: the getter runs in the middle of the splice, and its error is reported as uncaught:
+// "TypeError: Cannot read properties of undefined (reading 'id')"
 state.list.splice(0, 1);
 
 // Good
@@ -163,8 +212,8 @@ console.log(derived.selected); // undefined
 While these primitives are framework-agnostic, they integrate seamlessly with `valtio`'s React bindings:
 
 ```tsx
-import { proxy, useSnapshot } from 'valtio';
-import { effect, computed } from 'valtio-reactive';
+import { useSnapshot } from 'valtio';
+import { effect, computed, proxy } from 'valtio-reactive';
 
 const state = proxy({ count: 0 });
 

@@ -1,5 +1,16 @@
 import { watch } from './core.js';
 
+/**
+ * Runs `fn`, and runs it again after each change of the state that it read.
+ * Returns a function that stops it and calls `cleanup`.
+ *
+ * It tracks only the state created with `proxy`, `proxyMap` and `proxySet` from
+ * `valtio-reactive`. Its own writes don't run it again, unless they
+ * change a computed value that it read.
+ *
+ * @example
+ * const dispose = effect(() => console.log(state.count));
+ */
 export function effect(fn: () => void, cleanup?: () => void): () => void {
   const unwatch = watch(fn);
   return () => {
