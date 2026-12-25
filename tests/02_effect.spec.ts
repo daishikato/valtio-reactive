@@ -101,6 +101,14 @@ describe('what an effect tracks', () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it('should run for a change in an object that was marked with ref after it was stored', () => {
+    const state = proxy({ user: { count: 0 } });
+    ref(state.user);
+    const { results } = collect(() => snapshot(state.user).count);
+    state.user.count++;
+    expect(results).toEqual([0, 1]);
+  });
+
   it('should not track the key or the object that it only writes to', () => {
     const state = proxy<Record<'written' | 'deleted', Record<string, number>>>({
       written: { a: 0 },

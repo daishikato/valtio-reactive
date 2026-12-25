@@ -28,17 +28,19 @@ const listenToReads = (reads: Reads, listener: () => void): (() => void)[] => {
         addListener(proxyObject, listener, [...values.keys()]),
       );
     }
-    values.forEach((value) => {
+    const { children } = proxyStates.get(proxyObject)!;
+    values.forEach((value, key) => {
       // A nested object with no reads or writes under it is used whole.
       if (isProxyObject(value) && !reads.has(value as object)) {
-        wholeProxies.add(value as object);
+        // One that was marked with ref after it was stored is still a child.
+        if (children.has(key) || !isRef(value as object)) {
+          wholeProxies.add(value as object);
+        }
       }
     });
   });
   wholeProxies.forEach((proxyObject) => {
-    if (!isRef(proxyObject)) {
-      removeListeners.push(addListener(proxyObject, listener));
-    }
+    removeListeners.push(addListener(proxyObject, listener));
   });
   return removeListeners;
 };
