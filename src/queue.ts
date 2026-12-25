@@ -8,33 +8,60 @@ export type Watcher = {
   run: () => void;
 };
 
-// The latest pass and id that ran, and the latest pass in which one ran first.
-type Turn = { pass: number; id: number; newPass: number };
-
-const MAX_PASSES = 100;
-
-const createTurn = (): Turn => ({ pass: 0, id: 0, newPass: 0 });
-
 // Sorted from `head` on, but only while flushing.
-const queue: Watcher[] = [];
-let head = 0;
+type Queue = { watchers: Watcher[]; head: number };
+
+const computedQueue: Queue = { watchers: [], head: 0 };
+const effectQueue: Queue = { watchers: [], head: 0 };
 let flushing = false;
-let effectTurn = createTurn();
-let computedTurn = createTurn();
-const ran = new Set<Watcher>();
+
+// A pass runs the effects by id. One that is queued after its turn waits for the
+// next pass, so that it runs once for all the effects before it.
+let currentPass = 0;
+let lastEffectId = 0;
 
 export let lastId = 0;
-let lastIdBeforeFlush = Infinity;
+let watcherCount = 0;
 
 export const createWatcher = (
   run: () => void,
   isComputed: boolean,
-): Watcher => ({ id: ++lastId, isComputed, queued: false, pass: 0, run });
+): Watcher => {
+  ++watcherCount;
+  return { id: ++lastId, isComputed, queued: false, pass: 0, run };
+};
 
-// Computed values go first, so that no effect sees an old one. Then by id, since
-// a watcher can use what those created before it make.
+export const forgetWatcher = () => {
+  --watcherCount;
+};
+
+// By id, since a watcher can use what those created before it make.
 const compare = (a: Watcher, b: Watcher): number =>
-  Number(b.isComputed) - Number(a.isComputed) || a.pass - b.pass || a.id - b.id;
+  a.pass - b.pass || a.id - b.id;
+
+const insert = ({ watchers, head }: Queue, watcher: Watcher) => {
+  let low = head;
+  let high = watchers.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compare(watchers[middle]!, watcher) > 0) {
+      high = middle;
+    } else {
+      low = middle + 1;
+    }
+  }
+  watchers.splice(low, 0, watcher);
+};
+
+const takeNext = (queue: Queue): Watcher | undefined => {
+  const watcher = queue.watchers[queue.head++];
+  if (watcher) {
+    watcher.queued = false;
+  } else {
+    queue.watchers.length = queue.head = 0;
+  }
+  return watcher;
+};
 
 // In a subscription of its own, so that valtio reports each error by itself.
 const throwInDelivery = (error: unknown) => {
@@ -48,34 +75,20 @@ const throwInDelivery = (error: unknown) => {
 
 const flush = () => {
   flushing = true;
-  lastIdBeforeFlush = lastId;
-  queue.sort(compare);
-  let isLoop = false;
-  while (head < queue.length) {
-    const watcher = queue[head++]!;
-    watcher.queued = false;
-    if (isLoop) {
-      continue;
-    }
-    const turn = watcher.isComputed ? computedTurn : effectTurn;
-    turn.pass = watcher.pass;
-    turn.id = watcher.id;
-    if (!ran.has(watcher) && watcher.id <= lastIdBeforeFlush) {
-      ran.add(watcher);
-      turn.newPass = turn.pass;
-    }
-    // A long chain takes many passes too, but each runs an effect for the first time.
-    if (turn.pass - turn.newPass >= MAX_PASSES) {
-      isLoop = true;
-      throwInDelivery(
-        new Error(
-          'Effects or computed values keep running each other. Check for ones that change what each other reads.',
-        ),
-      );
+  computedQueue.watchers.sort(compare);
+  effectQueue.watchers.sort(compare);
+  // Far more than a long chain or many effects take, so it is likely a loop.
+  const maxRuns = 10_000 + watcherCount * 10;
+  let runs = 0;
+  let watcher: Watcher | undefined;
+  // Computed values go first, so that no effect sees an old one.
+  while ((watcher = takeNext(computedQueue) || takeNext(effectQueue))) {
+    if (++runs > maxRuns) {
       continue;
     }
     if (!watcher.isComputed) {
-      computedTurn = createTurn();
+      currentPass = watcher.pass;
+      lastEffectId = watcher.id;
     }
     try {
       watcher.run();
@@ -83,46 +96,35 @@ const flush = () => {
       throwInDelivery(error);
     }
   }
-  queue.length = head = 0;
-  effectTurn = createTurn();
-  computedTurn = createTurn();
-  ran.clear();
-  lastIdBeforeFlush = Infinity;
+  if (runs > maxRuns) {
+    throwInDelivery(
+      new Error(
+        'Effects or computed values keep running each other. Check for ones that change what each other reads.',
+      ),
+    );
+  }
+  currentPass = lastEffectId = 0;
   flushing = false;
 };
 
 const flushSubscription = { active: true, callback: flush };
-
-// Ahead of the other subscriptions, so that they see the new computed values.
-export const scheduleFlush = () => {
-  if (!batchState.pending.has(flushSubscription)) {
-    batchState.pending = new Set([flushSubscription, ...batchState.pending]);
-  }
-};
-
-const findIndex = (watcher: Watcher): number => {
-  let low = head;
-  let high = queue.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (compare(queue[middle]!, watcher) > 0) {
-      high = middle;
-    } else {
-      low = middle + 1;
-    }
-  }
-  return low;
-};
 
 export const enqueue = (watcher: Watcher) => {
   if (watcher.queued) {
     return;
   }
   watcher.queued = true;
-  const turn = watcher.isComputed ? computedTurn : effectTurn;
-  // One created in this flush waits too, so that a loop of new ones takes passes.
-  const hasTurn = watcher.id > turn.id && watcher.id <= lastIdBeforeFlush;
-  watcher.pass = hasTurn ? turn.pass : turn.pass + 1;
-  queue.splice(flushing ? findIndex(watcher) : queue.length, 0, watcher);
-  scheduleFlush();
+  const queue = watcher.isComputed ? computedQueue : effectQueue;
+  if (flushing) {
+    const hasTurn = watcher.isComputed || watcher.id > lastEffectId;
+    watcher.pass = hasTurn ? currentPass : currentPass + 1;
+    insert(queue, watcher);
+    return;
+  }
+  watcher.pass = 0;
+  queue.watchers.push(watcher);
+  if (!batchState.pending.has(flushSubscription)) {
+    // Ahead of the other subscriptions, so that they see the new computed values.
+    batchState.pending = new Set([flushSubscription, ...batchState.pending]);
+  }
 };

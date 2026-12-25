@@ -13,6 +13,19 @@ describe('computed', () => {
     expect([derived.double, chained.quadruple]).toEqual([10, 20]);
   });
 
+  it('should update once after the computed values that it reads', () => {
+    const state = proxy({ count: 1, extra: 1 });
+    const derived = computed({ double: () => state.count * 2 });
+    const getTotal = vi.fn(() => derived.double + state.extra);
+    const chained = computed({ total: getTotal });
+    batch(() => {
+      state.extra = 2;
+      state.count = 2;
+    });
+    expect(chained.total).toBe(6);
+    expect(getTotal).toHaveBeenCalledTimes(2);
+  });
+
   it('should update before a subscriber runs', () => {
     const state = proxy({ count: 1 });
     const seen: number[][] = [];

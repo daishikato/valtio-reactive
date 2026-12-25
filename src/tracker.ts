@@ -1,7 +1,6 @@
 import type { Unstable_Enhancer as Enhancer } from 'valtio/vanilla';
 
-import { ownKeysKey, targetStates } from './internals.js';
-import { scheduleFlush } from './queue.js';
+import { ownKeysKey, proxyStates, targetStates } from './internals.js';
 
 type Key = string | symbol;
 
@@ -49,6 +48,11 @@ export const discardReads = (proxyObject: object) => {
   currentReads?.delete(proxyObject);
 };
 
+const trackingHandlers = new WeakSet<object>();
+
+export const isTracked = (proxyObject: object): boolean =>
+  trackingHandlers.has(proxyStates.get(proxyObject)!.buildingBlocks.handler);
+
 export const trackReads: Enhancer = (blocks) => {
   const handler = {
     get: Reflect.get,
@@ -59,51 +63,43 @@ export const trackReads: Enhancer = (blocks) => {
     deleteProperty: Reflect.deleteProperty,
     ...blocks.handler,
   };
-  return {
-    ...blocks,
-    notifyUpdate: (buildingBlocks, proxyState, keys) => {
-      scheduleFlush();
-      blocks.notifyUpdate(buildingBlocks, proxyState, keys);
+  const trackingHandler: typeof blocks.handler = {
+    ...handler,
+    get(target, key, receiver) {
+      const value: unknown = handler.get(target, key, receiver);
+      getValues(target)?.set(key, value);
+      return value;
     },
-    handler: {
-      ...handler,
-      get(target, key, receiver) {
-        const value: unknown = handler.get(target, key, receiver);
-        getValues(target)?.set(key, value);
-        return value;
-      },
-      has(target, key) {
-        recordPresence(target, key);
-        return handler.has(target, key);
-      },
-      getOwnPropertyDescriptor(target, key) {
-        recordPresence(target, key);
-        return handler.getOwnPropertyDescriptor(target, key);
-      },
-      ownKeys(target) {
-        getValues(target)?.set(ownKeysKey, undefined);
-        return handler.ownKeys(target);
-      },
-      set(target, key, value, receiver) {
-        const values = getValues(target);
-        const wasRead = values?.has(key);
-        const result = handler.set(target, key, value, receiver);
-        if (wasRead) {
-          // Nothing re-runs the effect to read the object that it wrote.
-          values!.set(
-            key,
-            Reflect.getOwnPropertyDescriptor(target, key)?.value,
-          );
-        } else {
-          // JavaScript reads the descriptor of the key that it writes.
-          values?.delete(key);
-        }
-        return result;
-      },
-      deleteProperty(target, key) {
-        getValues(target);
-        return handler.deleteProperty(target, key);
-      },
+    has(target, key) {
+      recordPresence(target, key);
+      return handler.has(target, key);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      recordPresence(target, key);
+      return handler.getOwnPropertyDescriptor(target, key);
+    },
+    ownKeys(target) {
+      getValues(target)?.set(ownKeysKey, undefined);
+      return handler.ownKeys(target);
+    },
+    set(target, key, value, receiver) {
+      const values = getValues(target);
+      const wasRead = values?.has(key);
+      const result = handler.set(target, key, value, receiver);
+      if (wasRead) {
+        // Nothing re-runs the effect to read the object that it wrote.
+        values!.set(key, Reflect.getOwnPropertyDescriptor(target, key)?.value);
+      } else {
+        // JavaScript reads the descriptor of the key that it writes.
+        values?.delete(key);
+      }
+      return result;
+    },
+    deleteProperty(target, key) {
+      getValues(target);
+      return handler.deleteProperty(target, key);
     },
   };
+  trackingHandlers.add(trackingHandler);
+  return { ...blocks, handler: trackingHandler };
 };

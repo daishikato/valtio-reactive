@@ -286,6 +286,15 @@ describe('when an effect runs', () => {
     expect(results).toEqual([151, 153]);
   });
 
+  it('should run each of very many effects', () => {
+    const state = proxy({ count: 0 });
+    const fn = vi.fn(() => state.count);
+    const disposes = Array.from({ length: 12_000 }, () => effect(fn));
+    batch(() => state.count++);
+    expect(fn).toHaveBeenCalledTimes(24_000);
+    disposes.forEach((dispose) => dispose());
+  });
+
   it('should run a long chain of effects that were created in reverse', () => {
     const rows = Array.from({ length: 150 }, () => proxy({ value: 1 }));
     const { results } = collect(() =>
@@ -298,6 +307,41 @@ describe('when an effect runs', () => {
     );
     rows[149]!.value = 2;
     expect(results[results.length - 1]).toBe(300);
+  });
+
+  it('should run a long chain of effects that were created in the same flush', () => {
+    const state = proxy({ created: false });
+    const rows = Array.from({ length: 150 }, () => proxy({ value: 1 }));
+    effect(() => {
+      if (state.created) {
+        rows.slice(1).forEach((row, index) =>
+          effect(() => {
+            rows[index]!.value = row.value;
+          }),
+        );
+        rows[149]!.value = 2;
+      }
+    });
+    batch(() => (state.created = true));
+    expect(rows[0]!.value).toBe(2);
+  });
+
+  it('should run as many times as two effects that take turns need', () => {
+    const state = proxy({ waiting: 0, current: false, done: 0 });
+    effect(() => {
+      if (!state.current && state.waiting) {
+        state.waiting--;
+        state.current = true;
+      }
+    });
+    effect(() => {
+      if (state.current) {
+        state.done++;
+        state.current = false;
+      }
+    });
+    batch(() => (state.waiting = 1000));
+    expect(state.done).toBe(1000);
   });
 
   it('should run after a computed value that was created later', () => {
@@ -351,7 +395,6 @@ describe('when an effect runs', () => {
           message: expect.stringContaining('keep running each other'),
         }),
       ]);
-      expect(fn.mock.calls.length).toBeLessThan(1000);
     });
 
     it('should stop if it goes through new effects', () => {
@@ -368,7 +411,6 @@ describe('when an effect runs', () => {
         state.loaded = page;
       });
       expect(getErrors(() => (state.page = 1))).toHaveLength(1);
-      expect(state.page).toBeLessThan(1000);
     });
 
     it('should stop if each effect replaces itself', () => {
@@ -387,7 +429,6 @@ describe('when an effect runs', () => {
       };
       replaceOnChange();
       expect(getErrors(() => state.count++)).toHaveLength(1);
-      expect(state.count).toBeLessThan(1000);
     });
 
     it('should stop if it is one of computed values', () => {
@@ -397,7 +438,6 @@ describe('when an effect runs', () => {
       });
       const second = computed({ value: () => first.value + 1 });
       expect(getErrors(() => (state.isLoop = true))).toHaveLength(1);
-      expect(first.value).toBeLessThan(1000);
     });
   });
 
@@ -515,6 +555,16 @@ describe('warnings for state that is not tracked', () => {
     expect(console.warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining('already has a proxy from valtio'),
     );
+  });
+
+  it('should not call the traps of other enhancers to find out', () => {
+    const has = vi.fn(Reflect.has);
+    const addTrap: Enhancer = (blocks) => ({
+      ...blocks,
+      handler: { ...blocks.handler, has },
+    });
+    proxy({ count: 0 }, { unstable_enhancers: [addTrap] });
+    expect(has).not.toHaveBeenCalled();
   });
 
   it('should warn if the object is a proxy from valtio', () => {

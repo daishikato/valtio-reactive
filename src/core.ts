@@ -5,7 +5,7 @@ import {
 } from 'valtio/vanilla';
 
 import { proxyStates } from './internals.js';
-import { createWatcher, enqueue, lastId } from './queue.js';
+import { createWatcher, enqueue, forgetWatcher, lastId } from './queue.js';
 import { collectReads, type Reads } from './tracker.js';
 
 // Calls the listener at the write, before any subscription is delivered.
@@ -45,29 +45,40 @@ const listenToReads = (reads: Reads, listener: () => void): (() => void)[] => {
 
 type Unwatch = () => void;
 
-export function watch(fn: () => void, isComputed = false): Unwatch {
+export const watch = (fn: () => void, isComputed = false): Unwatch => {
   let removeListeners: (() => void)[] = [];
+  let running = false;
   let stopped = false;
-  const unlisten = () => {
-    removeListeners.forEach((removeListener) => removeListener());
-    removeListeners = [];
+  const listen = (reads: Reads) => {
+    const removePrevListeners = removeListeners;
+    // The writes of `fn` don't run it again.
+    removeListeners = listenToReads(reads, () => {
+      if (!running) {
+        enqueue(watcher);
+      }
+    });
+    // Last, since forgetting a proxy and adding it again is slow in valtio.
+    removePrevListeners.forEach((removeListener) => removeListener());
   };
   const unwatch = () => {
-    stopped = true;
-    unlisten();
+    if (!stopped) {
+      stopped = true;
+      forgetWatcher();
+      listen(new Map());
+    }
   };
   const run = () => {
     if (stopped) {
       return;
     }
-    // While `fn` runs, so that its own writes don't run it again.
-    unlisten();
     const reads: Reads = new Map();
+    running = true;
     try {
       collectReads(reads, fn);
     } finally {
+      running = false;
       if (!stopped) {
-        removeListeners = listenToReads(reads, () => enqueue(watcher));
+        listen(reads);
       }
     }
   };
@@ -87,8 +98,8 @@ export function watch(fn: () => void, isComputed = false): Unwatch {
     lastId === watcher.id
   ) {
     console.warn(
-      'An effect or a computed value read no tracked state, so it will not run again. Create the state with proxy(), proxyMap() or proxySet() from valtio-reactive.',
+      'An effect or a computed value read no tracked state, so it will not run again. Read the properties of state created with proxy(), proxyMap() or proxySet() from valtio-reactive.',
     );
   }
   return unwatch;
-}
+};

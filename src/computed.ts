@@ -5,7 +5,9 @@ import { proxy } from './proxy.js';
  * Creates a proxy whose properties have the results of the functions in `obj`,
  * and are updated after each change of the state that they read.
  *
- * It never stops updating, so use it for state that lives as long as the app.
+ * It tracks only the state created with `proxy`, `proxyMap` and `proxySet` from
+ * `valtio-reactive`. It never stops updating, so use it for state that lives as
+ * long as the app.
  *
  * @example
  * const derived = computed({ double: () => state.count * 2 });
