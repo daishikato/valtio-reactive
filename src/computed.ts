@@ -14,10 +14,18 @@ export function computed<T extends object>(obj: {
   [K in keyof T]: () => T[K];
 }): T {
   const computedState = proxy({}) as T;
-  for (const key in obj) {
-    watch(() => {
-      computedState[key] = obj[key]();
-    }, true);
+  const unwatches: (() => void)[] = [];
+  try {
+    for (const key in obj) {
+      unwatches.push(
+        watch(() => {
+          computedState[key] = obj[key]();
+        }, true),
+      );
+    }
+  } catch (error) {
+    unwatches.forEach((unwatch) => unwatch());
+    throw error;
   }
   return computedState;
 }

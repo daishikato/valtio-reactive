@@ -5,10 +5,8 @@ import {
 } from 'valtio/vanilla';
 
 import { proxyStates } from './internals.js';
-import { enqueue, type Watcher } from './queue.js';
+import { createWatcher, enqueue, lastId } from './queue.js';
 import { collectReads, type Reads } from './tracker.js';
-
-let lastId = 0;
 
 // Calls the listener at the write, before any subscription is delivered.
 const addListener = (
@@ -73,8 +71,7 @@ export function watch(fn: () => void, isComputed = false): Unwatch {
       }
     }
   };
-  const id = ++lastId;
-  const watcher: Watcher = { id, isComputed, queued: false, pass: 0, run };
+  const watcher = createWatcher(run, isComputed);
   // What the writes of `fn` trigger runs after the batch, when it listens.
   batchAsWrite(() => {
     try {
@@ -87,7 +84,7 @@ export function watch(fn: () => void, isComputed = false): Unwatch {
   if (
     process.env.NODE_ENV !== 'production' &&
     !removeListeners.length &&
-    lastId === id
+    lastId === watcher.id
   ) {
     console.warn(
       'An effect or a computed value read no tracked state, so it will not run again. Create the state with proxy(), proxyMap() or proxySet() from valtio-reactive.',

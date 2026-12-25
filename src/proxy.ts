@@ -8,7 +8,12 @@ import {
   proxySet as valtioProxySet,
 } from 'valtio/vanilla/utils';
 
-import { collectReads, type Reads, trackReads } from './tracker.js';
+import {
+  collectReads,
+  discardReads,
+  type Reads,
+  trackReads,
+} from './tracker.js';
 
 const withTracking = (options: ProxyOptions | undefined): ProxyOptions => ({
   // The first enhancer is the outermost, so it sees what the others return.
@@ -46,6 +51,12 @@ export function proxy<T extends object>(target?: T, options?: ProxyOptions): T {
   return proxyObject;
 }
 
+// Creating a collection reads its keys, which isn't a read of the effect.
+const withoutReads = <T extends object>(collection: T): T => {
+  discardReads(collection);
+  return collection;
+};
+
 /**
  * Creates a `proxyMap` as `valtio/utils` does, with the same arguments, whose
  * reads `effect` and `computed` track.
@@ -58,13 +69,13 @@ export function proxyMap<K, V>(
   entries?: Iterable<[K, V]> | null,
   options?: ProxyOptions,
 ): ReturnType<typeof valtioProxyMap<K, V>> {
-  return valtioProxyMap(entries, withTracking(options));
+  return withoutReads(valtioProxyMap(entries, withTracking(options)));
 }
 
 /**
  * Creates a `proxySet` as `valtio/utils` does, with the same arguments, whose
- * reads `effect` and `computed` track. The sets that its methods return, such as `union`, aren't
- * tracked, so pass them to `proxySet` to track them.
+ * reads `effect` and `computed` track. The sets that its methods return, such as
+ * `union`, aren't tracked, so pass them to `proxySet` to track them.
  *
  * @example
  * const set = proxySet(['a']);
@@ -74,5 +85,5 @@ export function proxySet<T>(
   values?: Iterable<T> | null,
   options?: ProxyOptions,
 ): ReturnType<typeof valtioProxySet<T>> {
-  return valtioProxySet(values, withTracking(options));
+  return withoutReads(valtioProxySet(values, withTracking(options)));
 }

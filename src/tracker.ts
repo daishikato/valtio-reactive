@@ -5,8 +5,7 @@ import { scheduleFlush } from './queue.js';
 
 type Key = string | symbol;
 
-// The keys read of each proxy, with their values. A proxy that was only written
-// to has none.
+// The keys read of each proxy, with their values. One only written to has none.
 export type Reads = Map<object, Map<Key, unknown>>;
 
 let currentReads: Reads | undefined;
@@ -46,56 +45,64 @@ const recordPresence = (target: object, key: Key) => {
   }
 };
 
+export const discardReads = (proxyObject: object) => {
+  currentReads?.delete(proxyObject);
+};
+
 export const trackReads: Enhancer = (blocks) => {
-  const { handler } = blocks;
+  const handler = {
+    get: Reflect.get,
+    has: Reflect.has,
+    getOwnPropertyDescriptor: Reflect.getOwnPropertyDescriptor,
+    ownKeys: Reflect.ownKeys,
+    set: Reflect.set,
+    deleteProperty: Reflect.deleteProperty,
+    ...blocks.handler,
+  };
   return {
     ...blocks,
     notifyUpdate: (buildingBlocks, proxyState, keys) => {
-      // Before the subscriptions that this write notifies, so that they see the
-      // new computed values.
       scheduleFlush();
       blocks.notifyUpdate(buildingBlocks, proxyState, keys);
     },
     handler: {
       ...handler,
       get(target, key, receiver) {
-        const value: unknown = handler.get
-          ? handler.get(target, key, receiver)
-          : Reflect.get(target, key, receiver);
+        const value: unknown = handler.get(target, key, receiver);
         getValues(target)?.set(key, value);
         return value;
       },
       has(target, key) {
         recordPresence(target, key);
-        return handler.has
-          ? handler.has(target, key)
-          : Reflect.has(target, key);
+        return handler.has(target, key);
       },
       getOwnPropertyDescriptor(target, key) {
         recordPresence(target, key);
-        return handler.getOwnPropertyDescriptor
-          ? handler.getOwnPropertyDescriptor(target, key)
-          : Reflect.getOwnPropertyDescriptor(target, key);
+        return handler.getOwnPropertyDescriptor(target, key);
       },
       ownKeys(target) {
         getValues(target)?.set(ownKeysKey, undefined);
-        return handler.ownKeys
-          ? handler.ownKeys(target)
-          : Reflect.ownKeys(target);
+        return handler.ownKeys(target);
       },
       set(target, key, value, receiver) {
         const values = getValues(target);
         const wasRead = values?.has(key);
-        const result = handler.set!(target, key, value, receiver);
-        // JavaScript reads the descriptor of the key that it writes.
-        if (!wasRead) {
+        const result = handler.set(target, key, value, receiver);
+        if (wasRead) {
+          // Nothing re-runs the effect to read the object that it wrote.
+          values!.set(
+            key,
+            Reflect.getOwnPropertyDescriptor(target, key)?.value,
+          );
+        } else {
+          // JavaScript reads the descriptor of the key that it writes.
           values?.delete(key);
         }
         return result;
       },
       deleteProperty(target, key) {
         getValues(target);
-        return handler.deleteProperty!(target, key);
+        return handler.deleteProperty(target, key);
       },
     },
   };

@@ -5,8 +5,8 @@ import { watch } from './core.js';
  * Returns a function that stops it and calls `cleanup`.
  *
  * It tracks only the state created with `proxy`, `proxyMap` and `proxySet` from
- * `valtio-reactive`. Its own writes don't run it again, unless they
- * change a computed value that it read.
+ * `valtio-reactive`. Its own writes don't run it again, unless they change a
+ * computed value that it read.
  *
  * @example
  * const dispose = effect(() => console.log(state.count));

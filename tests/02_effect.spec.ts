@@ -128,6 +128,35 @@ describe('what an effect tracks', () => {
     expect(results).toEqual(['Ann', 'Bob']);
   });
 
+  it('should track an object that it read and then replaced', () => {
+    const state = proxy({ todos: [{ done: false }] });
+    effect(() => {
+      if (state.todos.some((todo) => todo.done)) {
+        state.todos = state.todos.filter((todo) => !todo.done);
+      }
+    });
+    state.todos.push({ done: true });
+    expect(state.todos).toHaveLength(1);
+    state.todos.push({ done: true });
+    expect(state.todos).toHaveLength(1);
+  });
+
+  it('should track a proxyMap and a proxySet that it created', () => {
+    const state = proxy<{ map?: Map<string, number>; set?: Set<string> }>({});
+    const { results } = collect(() => {
+      state.map ??= proxyMap();
+      state.set ??= proxySet();
+      return [snapshot(state.map).size, snapshot(state.set).size];
+    });
+    state.map!.set('a', 1);
+    state.set!.add('a');
+    expect(results).toEqual([
+      [0, 0],
+      [1, 0],
+      [1, 1],
+    ]);
+  });
+
   it('should track what a setter reads', () => {
     const state = proxy({
       count: 0,
@@ -172,6 +201,21 @@ describe('what an effect tracks', () => {
     state.count = 5;
     expect(results).toEqual([2, 10]);
   });
+
+  it('should work with an enhancer that has no traps', () => {
+    const removeTraps: Enhancer = (blocks) => ({ ...blocks, handler: {} });
+    const state = proxy<{ count?: number }>(
+      { count: 1 },
+      { unstable_enhancers: [removeTraps] },
+    );
+    const { results } = collect(() => {
+      state.count = 2;
+      return state.count;
+    });
+    delete state.count;
+    expect(results).toEqual([2]);
+    expect(state).toEqual({});
+  });
 });
 
 describe('when an effect runs', () => {
@@ -214,19 +258,20 @@ describe('when an effect runs', () => {
     expect(names).toEqual(['Ann', 'Bob']);
   });
 
-  it('should run for each of many effects that it reads the results of', () => {
+  it('should run once after many effects that it reads the results of', () => {
     const state = proxy({ factor: 1 });
     const rows = Array.from({ length: 150 }, () => proxy({ value: 1 }));
-    const { results } = collect(() =>
-      rows.reduce((sum, row) => sum + row.value, 0),
-    );
+    const getSum = () => rows.reduce((sum, row) => sum + row.value, 0);
+    const { results } = collect(getSum);
+    const derived = computed({ sum: getSum });
     rows.forEach((row) =>
       effect(() => {
         row.value = state.factor;
       }),
     );
-    state.factor = 2;
-    expect(results[results.length - 1]).toBe(300);
+    batch(() => (state.factor = 2));
+    expect(results).toEqual([150, 300]);
+    expect(derived.sum).toBe(300);
   });
 
   it('should run once after a long chain of effects', () => {
@@ -239,6 +284,33 @@ describe('when an effect runs', () => {
     const { results } = collect(() => rows[0]!.sum + rows[149]!.sum);
     rows[0]!.sum = 2;
     expect(results).toEqual([151, 153]);
+  });
+
+  it('should run a long chain of effects that were created in reverse', () => {
+    const rows = Array.from({ length: 150 }, () => proxy({ value: 1 }));
+    const { results } = collect(() =>
+      rows.reduce((sum, row) => sum + row.value, 0),
+    );
+    rows.slice(1).forEach((row, index) =>
+      effect(() => {
+        rows[index]!.value = row.value;
+      }),
+    );
+    rows[149]!.value = 2;
+    expect(results[results.length - 1]).toBe(300);
+  });
+
+  it('should run after a computed value that was created later', () => {
+    const state = proxy({ count: 1 });
+    const holder = proxy<{ derived?: { double: number } }>({});
+    const { results } = collect(() => [state.count, holder.derived?.double]);
+    holder.derived = computed({ double: () => state.count * 2 });
+    state.count = 2;
+    expect(results).toEqual([
+      [1, undefined],
+      [1, 2],
+      [2, 4],
+    ]);
   });
 
   it('should not see an old computed value after the write of another effect', () => {
@@ -276,7 +348,7 @@ describe('when an effect runs', () => {
       const errors = getErrors(() => state.trigger++);
       expect(errors).toEqual([
         expect.objectContaining({
-          message: expect.stringContaining('Effects keep running each other'),
+          message: expect.stringContaining('keep running each other'),
         }),
       ]);
       expect(fn.mock.calls.length).toBeLessThan(1000);
@@ -297,6 +369,35 @@ describe('when an effect runs', () => {
       });
       expect(getErrors(() => (state.page = 1))).toHaveLength(1);
       expect(state.page).toBeLessThan(1000);
+    });
+
+    it('should stop if each effect replaces itself', () => {
+      const state = proxy({ count: 0 });
+      const replaceOnChange = () => {
+        let created = false;
+        const dispose = effect(() => {
+          void state.count;
+          if (created) {
+            dispose();
+            replaceOnChange();
+            state.count++;
+          }
+          created = true;
+        });
+      };
+      replaceOnChange();
+      expect(getErrors(() => state.count++)).toHaveLength(1);
+      expect(state.count).toBeLessThan(1000);
+    });
+
+    it('should stop if it is one of computed values', () => {
+      const state = proxy({ count: 0, isLoop: false });
+      const first: { value: number } = computed({
+        value: () => (state.isLoop ? second.value + 1 : state.count),
+      });
+      const second = computed({ value: () => first.value + 1 });
+      expect(getErrors(() => (state.isLoop = true))).toHaveLength(1);
+      expect(first.value).toBeLessThan(1000);
     });
   });
 

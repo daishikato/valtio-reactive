@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
-import { subscribe, useSnapshot } from 'valtio';
+import { describe, expect, it, vi } from 'vitest';
+import { proxy as valtioProxy, subscribe, useSnapshot } from 'valtio';
 import { batch, computed, proxy } from 'valtio-reactive';
 
 describe('computed', () => {
@@ -26,6 +26,42 @@ describe('computed', () => {
       [2, 4],
       [3, 6],
     ]);
+  });
+
+  it('should update before a subscriber of a proxy from valtio runs', () => {
+    const nested = valtioProxy({ count: 1 });
+    const other = valtioProxy({ count: 0 });
+    const state = proxy({ nested });
+    const seen: number[][] = [];
+    const listener = () => seen.push([nested.count, derived.double]);
+    subscribe(nested, listener);
+    subscribe(other, listener);
+    const derived = computed({ double: () => state.nested.count * 2 });
+    nested.count = 2;
+    batch(() => {
+      other.count++;
+      nested.count = 3;
+    });
+    expect(seen).toEqual([
+      [2, 4],
+      [3, 6],
+      [3, 6],
+    ]);
+  });
+
+  it('should stop updating if one of its functions throws at first', () => {
+    const state = proxy({ count: 1 });
+    const getCount = vi.fn(() => state.count);
+    const create = () =>
+      computed({
+        count: getCount,
+        fails: () => {
+          throw new Error('fails');
+        },
+      });
+    expect(create).toThrow('fails');
+    state.count++;
+    expect(getCount).toHaveBeenCalledTimes(1);
   });
 
   it('should stay consistent while an array changes in a batch', () => {
