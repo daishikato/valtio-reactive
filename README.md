@@ -47,7 +47,7 @@ These aren't tracked:
 
 - A proxy created with `proxy` from `valtio`. In development, an effect that reads no tracked state warns. If such a proxy is stored in tracked state, an effect that reads it runs for every change in it.
 - A proxy created with `unstable_deepProxy`.
-- A snapshot. Read the state itself in an effect.
+- What an effect reads of a snapshot. `snapshot(state.user)` in an effect tracks all of `state.user`, and `snapshot(state)` tracks nothing.
 - A set returned by a method of a `proxySet`, such as `union`. Pass it to `proxySet` to track it.
 
 ---
@@ -61,7 +61,7 @@ import { effect, proxy } from 'valtio-reactive';
 
 const state = proxy({
   count: 0,
-  unrelated: 'hello'
+  unrelated: 'hello',
   user: {
     settings: {
       theme: 'light' //
@@ -102,13 +102,15 @@ dispose()
 
 An effect keeps the state that it reads in memory until you dispose it.
 
-If an effect passes on an object without reading or writing its properties, as in `save(state.user)`, it re-runs for any change in that object. Otherwise, it re-runs only for the properties that it read.
+If an effect reads an object from the state and passes it on without reading or writing its properties, as in `save(state.user)`, it re-runs for any change in that object. Otherwise, it re-runs only for the properties that it read, so `save(state)` tracks nothing.
 
 #### Writing state in an effect
 
 - An effect isn't re-run by its own writes, so `state.count++` in an effect doesn't loop.
 - What a write triggers runs after the effect returns, also for a write in `batch`. If the effect reads a computed property that its write changes, it gets the old value first, and then re-runs with the new one.
-- Effects that write what each other reads can loop, which stops with an error. An array method such as `push` reads the array too, so two effects that push to one array loop.
+- Effects that write what each other reads can loop, which stops with an error. A loop that goes through a callback of `subscribe` doesn't stop.
+- Some writes read too. `push` reads the array, and adding an entry to a `proxyMap` or a `proxySet` reads its size, so two effects that add to the same one loop. Writing a property that has a getter runs the getter.
+- A write through a setter counts as a write of that property too, so effects can run twice. Use `batch` to run them once.
 
 #### Errors in an effect
 
