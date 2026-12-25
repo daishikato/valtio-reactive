@@ -164,18 +164,6 @@ The returned object is itself a proxy, so you can use it with `effect`, `useSnap
 
 Computed properties are updated when Valtio delivers a write. For a write in a `batch`, an effect or a `subscribe` callback, that is after the `batch` or the callbacks that are running, so until then they have their old values.
 
-A computed property never stops updating, so it always keeps the state that it reads in memory. Use `computed` for state that lives as long as the app. Otherwise, use `effect`, and dispose it when you are done:
-
-```ts
-import { effect, proxy } from 'valtio-reactive';
-
-const state = proxy({ count: 1 });
-const derived = proxy({ double: 0 });
-const dispose = effect(() => {
-  derived.double = state.count * 2;
-});
-```
-
 <details>
 <summary> Note: Specific behavior <code>computed()</code> when mutating proxied array </summary>
 
@@ -204,6 +192,23 @@ console.log(derived.selected); // undefined
 ```
 
 </details>
+
+#### Limitation: `computed` can't be disposed
+
+There is no way to stop a computed property. It keeps updating, and keeps the state that it reads in memory, even when nothing uses it anymore. So use `computed` for state that lives as long as the app, and don't call it for each component or item. Otherwise, use `effect`, and dispose it when you are done:
+
+```ts
+import { effect, proxy } from 'valtio-reactive';
+
+const state = proxy({ count: 1 });
+const derived = proxy({ double: 0 });
+const dispose = effect(() => {
+  derived.double = state.count * 2;
+});
+
+// when you are done
+dispose();
+```
 
 ---
 
