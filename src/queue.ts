@@ -8,11 +8,8 @@ export type Watcher = {
   run: () => void;
 };
 
-// Sorted from `head` on, but only while flushing.
-type Queue = { watchers: Watcher[]; head: number };
-
-const computedQueue: Queue = { watchers: [], head: 0 };
-const effectQueue: Queue = { watchers: [], head: 0 };
+// A binary heap, so the first one is at the root.
+const queue: Watcher[] = [];
 let flushing = false;
 
 // A pass runs the effects by id. One that is queued after its turn waits for the
@@ -35,32 +32,50 @@ export const forgetWatcher = () => {
   --watcherCount;
 };
 
-// By id, since a watcher can use what those created before it make.
-const compare = (a: Watcher, b: Watcher): number =>
-  a.pass - b.pass || a.id - b.id;
+// By id, since a watcher can use what those created before it make. Computed
+// values go first, so that no effect sees an old one.
+const isBefore = (a: Watcher, b: Watcher): boolean =>
+  a.isComputed === b.isComputed
+    ? a.pass < b.pass || (a.pass === b.pass && a.id < b.id)
+    : a.isComputed;
 
-const insert = ({ watchers, head }: Queue, watcher: Watcher) => {
-  let low = head;
-  let high = watchers.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (compare(watchers[middle]!, watcher) > 0) {
-      high = middle;
-    } else {
-      low = middle + 1;
+const push = (watcher: Watcher) => {
+  let index = queue.length;
+  while (index) {
+    const parentIndex = (index - 1) >> 1;
+    const parent = queue[parentIndex]!;
+    if (isBefore(parent, watcher)) {
+      break;
     }
+    queue[index] = parent;
+    index = parentIndex;
   }
-  watchers.splice(low, 0, watcher);
+  queue[index] = watcher;
 };
 
-const takeNext = (queue: Queue): Watcher | undefined => {
-  const watcher = queue.watchers[queue.head++];
-  if (watcher) {
-    watcher.queued = false;
-  } else {
-    queue.watchers.length = queue.head = 0;
+const pop = (): Watcher => {
+  const first = queue[0]!;
+  const last = queue.pop()!;
+  const { length } = queue;
+  if (length) {
+    let index = 0;
+    let childIndex = 1;
+    while (childIndex < length) {
+      const right = queue[childIndex + 1];
+      if (right && isBefore(right, queue[childIndex]!)) {
+        childIndex++;
+      }
+      const child = queue[childIndex]!;
+      if (isBefore(last, child)) {
+        break;
+      }
+      queue[index] = child;
+      index = childIndex;
+      childIndex = index * 2 + 1;
+    }
+    queue[index] = last;
   }
-  return watcher;
+  return first;
 };
 
 // In a subscription of its own, so that valtio reports each error by itself.
@@ -75,14 +90,12 @@ const throwInDelivery = (error: unknown) => {
 
 const flush = () => {
   flushing = true;
-  computedQueue.watchers.sort(compare);
-  effectQueue.watchers.sort(compare);
   // Far more than a long chain or many effects take, so it is likely a loop.
   const maxRuns = 10_000 + watcherCount * 10;
   let runs = 0;
-  let watcher: Watcher | undefined;
-  // Computed values go first, so that no effect sees an old one.
-  while ((watcher = takeNext(computedQueue) || takeNext(effectQueue))) {
+  while (queue.length) {
+    const watcher = pop();
+    watcher.queued = false;
     if (++runs > maxRuns) {
       continue;
     }
@@ -114,16 +127,12 @@ export const enqueue = (watcher: Watcher) => {
     return;
   }
   watcher.queued = true;
-  const queue = watcher.isComputed ? computedQueue : effectQueue;
-  if (flushing) {
-    const hasTurn = watcher.isComputed || watcher.id > lastEffectId;
-    watcher.pass = hasTurn ? currentPass : currentPass + 1;
-    insert(queue, watcher);
-    return;
-  }
-  watcher.pass = 0;
-  queue.watchers.push(watcher);
-  if (!batchState.pending.has(flushSubscription)) {
+  watcher.pass =
+    watcher.isComputed || watcher.id > lastEffectId
+      ? currentPass
+      : currentPass + 1;
+  push(watcher);
+  if (!flushing && !batchState.pending.has(flushSubscription)) {
     // Ahead of the other subscriptions, so that they see the new computed values.
     batchState.pending = new Set([flushSubscription, ...batchState.pending]);
   }

@@ -286,6 +286,20 @@ describe('when an effect runs', () => {
     expect(results).toEqual([151, 153]);
   });
 
+  it('should run in the order in which the effects were created', () => {
+    const state = proxy(Array.from({ length: 50 }, () => 0));
+    const order: number[] = [];
+    state.forEach((_, index) =>
+      effect(() => {
+        if (state[index]) {
+          order.push(index);
+        }
+      }),
+    );
+    batch(() => state.forEach((_, index) => (state[(index * 37) % 50] = 1)));
+    expect(order).toEqual(Array.from({ length: 50 }, (_, index) => index));
+  });
+
   it('should run each of very many effects', () => {
     const state = proxy({ count: 0 });
     const fn = vi.fn(() => state.count);

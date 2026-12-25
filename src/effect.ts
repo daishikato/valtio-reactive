@@ -8,6 +8,9 @@ import { watch } from './core.js';
  * `valtio-reactive`. Its own writes don't run it again, unless they change a
  * computed value that it read.
  *
+ * It throws if the first run does. An error in a later run is reported as one in
+ * a callback of `subscribe` is.
+ *
  * @example
  * const dispose = effect(() => console.log(state.count));
  */
