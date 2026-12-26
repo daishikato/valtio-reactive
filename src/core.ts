@@ -5,7 +5,7 @@ import {
 } from 'valtio/vanilla';
 
 import { proxyStates } from './internals.js';
-import { createWatcher, enqueue, forgetWatcher, lastId } from './queue.js';
+import { createWatcher, enqueue, lastId, stopWatcher } from './queue.js';
 import { collectReads, type Reads } from './tracker.js';
 
 // Calls the listener at the write, before any subscription is delivered.
@@ -50,7 +50,6 @@ type Unwatch = () => void;
 export const watch = (fn: () => void, isComputed = false): Unwatch => {
   let removeListeners: (() => void)[] = [];
   let running = false;
-  let stopped = false;
   const listen = (reads: Reads) => {
     const removePrevListeners = removeListeners;
     // The writes of `fn` don't run it again.
@@ -63,23 +62,19 @@ export const watch = (fn: () => void, isComputed = false): Unwatch => {
     removePrevListeners.forEach((removeListener) => removeListener());
   };
   const unwatch = () => {
-    if (!stopped) {
-      stopped = true;
-      forgetWatcher();
+    if (!watcher.stopped) {
+      stopWatcher(watcher);
       listen(new Map());
     }
   };
   const run = () => {
-    if (stopped) {
-      return;
-    }
     const reads: Reads = new Map();
     running = true;
     try {
       collectReads(reads, fn);
     } finally {
       running = false;
-      if (!stopped) {
+      if (!watcher.stopped) {
         listen(reads);
       }
     }

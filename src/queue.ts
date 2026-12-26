@@ -4,6 +4,7 @@ export type Watcher = {
   id: number;
   isComputed: boolean;
   queued: boolean;
+  stopped: boolean;
   pass: number;
   run: () => void;
 };
@@ -25,10 +26,18 @@ export const createWatcher = (
   isComputed: boolean,
 ): Watcher => {
   ++watcherCount;
-  return { id: ++lastId, isComputed, queued: false, pass: 0, run };
+  return {
+    id: ++lastId,
+    isComputed,
+    queued: false,
+    stopped: false,
+    pass: 0,
+    run,
+  };
 };
 
-export const forgetWatcher = () => {
+export const stopWatcher = (watcher: Watcher) => {
+  watcher.stopped = true;
   --watcherCount;
 };
 
@@ -96,7 +105,7 @@ const flush = () => {
   while (queue.length) {
     const watcher = pop();
     watcher.queued = false;
-    if (++runs > maxRuns) {
+    if (watcher.stopped || ++runs > maxRuns) {
       continue;
     }
     if (!watcher.isComputed) {

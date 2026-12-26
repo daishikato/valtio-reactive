@@ -540,6 +540,17 @@ describe('when an effect runs', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it('should not count toward the limit of runs after it is disposed', () => {
+    const state = proxy({ count: 0 });
+    const fn = vi.fn(() => state.count);
+    const disposes = Array.from({ length: 12_000 }, () => effect(fn));
+    batch(() => {
+      state.count++;
+      disposes.forEach((dispose) => dispose());
+    });
+    expect(fn).toHaveBeenCalledTimes(12_000);
+  });
+
   it('should not run after it is disposed while it runs', () => {
     const state = proxy({ count: 0 });
     const fn = vi.fn(() => {
