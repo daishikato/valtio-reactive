@@ -1,15 +1,36 @@
-import { proxy } from 'valtio/vanilla';
-
 import { watch } from './core.js';
+import { proxy } from './proxy.js';
 
+/**
+ * Creates a proxy whose properties have the results of the functions in `obj`,
+ * and are updated after each change of the state that they read.
+ *
+ * It tracks only the state created with `proxy`, `proxyMap` and `proxySet` from
+ * `valtio-reactive`. It never stops updating, so use it for state that lives as
+ * long as the app.
+ *
+ * It throws if a function does at first. A later error is reported as one in a
+ * callback of `subscribe` is, and the property keeps its value.
+ *
+ * @example
+ * const derived = computed({ double: () => state.count * 2 });
+ */
 export function computed<T extends object>(obj: {
   [K in keyof T]: () => T[K];
 }): T {
   const computedState = proxy({}) as T;
-  for (const key in obj) {
-    watch(() => {
-      computedState[key] = obj[key]();
-    });
+  const unwatches: (() => void)[] = [];
+  try {
+    for (const key in obj) {
+      unwatches.push(
+        watch(() => {
+          computedState[key] = obj[key]();
+        }, true),
+      );
+    }
+  } catch (error) {
+    unwatches.forEach((unwatch) => unwatch());
+    throw error;
   }
   return computedState;
 }
